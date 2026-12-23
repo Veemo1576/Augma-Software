@@ -21,12 +21,3 @@ DWELL_MS = 600
 
 #Screen refresh rate the menu aims for (hand tracking runs separately at camera speed)
 TARGET_FPS = 60
-
-#Menu animation timings
-RIPPLE_MS = 320
-MENU_LEAD_MS = 90
-STAGGER_MS = 40
-UNFURL_MS = 420
-SLIDE_MS = 360
-COLLAPSE_MS = 140
-CLOSE_MS = 180

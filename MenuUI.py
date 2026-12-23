@@ -6,14 +6,12 @@ import config
 #Colors are BGR because that's the order OpenCV draws in
 BASE = (247, 241, 233)     #frosted light panels (#e9f1f7)
 HOVER = (26, 122, 255)     #orange for the item being pointed at (#ff7a1a)
-TEXT = (69, 58, 47)        #dark slate text and icons (#2f3a45)
+TEXT = (69, 58, 47)        #dark slate text (#2f3a45)
 MUTED = (148, 135, 122)    #softer text for statuses (#7a8794)
 EDGE = (222, 210, 195)     #thin panel edges and background lines (#c3d2de)
 
 #How strongly the base color covers the blurred camera image behind the panels (0 = clear, 1 = solid)
 GLASS_TINT = 0.85
-#How bright the drifting lines behind the menu are
-RIPPLE_STRENGTH = 0.22
 
 #Sizes at 1280x720. They're scaled to the camera's resolution
 BUTTON_WIDTH = 160
@@ -39,77 +37,24 @@ STICKY_MARGIN = 14
 #reach (HIT_MARGIN) so releasing the pose doesn't start selecting a button
 FINGER_GAP = 60
 SCREEN_MARGIN = 12
-OPEN_RIPPLE_SIZE = 130
 
 
-#Light spring: overshoots a little then settles at 1
-def spring(t):
-    if t >= 1:
-        return 1.0
-    return 1 - math.exp(-6 * t) * math.cos(7 * t)
-
-
-def ease_in(t):
-    return t * t * t
-
-
-def ease_out(t):
-    return 1 - (1 - t) ** 3
-
-
-#A value that animates from where it is now to a new target
-class Tween:
-    def __init__(self, value):
-        self.value = value
-        self.start = value
-        self.end = value
-        self.t0 = 0.0
-        self.duration = 0.0
-        self.ease = spring
-
-    def to(self, end, now, duration_ms, delay_ms=0, ease=spring):
-        self.start = self.value
-        self.end = end
-        self.t0 = now + delay_ms / 1000
-        self.duration = duration_ms / 1000
-        self.ease = ease
-
-    def update(self, now):
-        if self.duration <= 0:
-            self.value = self.end
-            return
-        t = (now - self.t0) / self.duration
-        if t > 0:
-            self.value = self.start + (self.end - self.start) * self.ease(min(t, 1.0))
-
-    def done(self, now):
-        return now >= self.t0 + self.duration
-
-
-#One thing on screen: a square button, a submenu row or the detail card.
-#appear goes from 0 (hidden) to 1 (fully shown) and drives its animation
+#One thing on screen: a button, a submenu row or the detail card
 class Element:
     def __init__(self, kind, item, index, y=0.0):
         self.kind = kind  #"button", "row", "back" or "card"
         self.item = item
         self.index = index
         self.y = y  #center height for rows, top for the card
-        self.appear = Tween(0.0)
-        self.removing = False
-        self.flash_until = 0.0
-
-    @property
-    def alpha(self):
-        return max(0.0, min(1.0, self.appear.value * 2))
 
 
 #A column of square buttons with a submenu list and a detail card beside it, controlled with hand tracking.
-#items is a list of {"label", "icon", "status" (text or function), "desc", "children" (more items)}
+#items is a list of {"label", "status" (text or function), "desc", "children" (more items)}
 class GestureMenu:
     def __init__(self, items, on_select=None):
         self.items = items
         self.on_select = on_select
-        self.state = "closed"  #"closed", "open" or "closing"
+        self.state = "closed"  #"closed" or "open"
         self.buttons = []
         self.rows = []
         self.cards = []
@@ -119,7 +64,6 @@ class GestureMenu:
         self.hover_since = 0.0
         self.dwell_done = False
         self.pointer = None
-        self.ripple_start = -10.0
         self.anchor = (0, 0)
         self.now = 0.0
         self.solid_cache = {}
@@ -137,9 +81,6 @@ class GestureMenu:
         if self.hover is None or self.dwell_done:
             return 0.0
         return min(1.0, (self.now - self.hover_since) * 1000 / config.DWELL_MS)
-
-    def elements(self):
-        return self.buttons + self.rows + self.cards
 
     #---------- Layout ----------
 
@@ -185,21 +126,18 @@ class GestureMenu:
                 ys += [rows_top, rows_top + self.rows_height(len(item["children"]) + 1)]
                 card_top = self.card_top(i)
                 ys += [card_top, card_top + self.card_h]
-        ripple = OPEN_RIPPLE_SIZE * s + 4
-        x0 = min(x_near, x_far, anchor[0] - ripple) - 4
-        x1 = max(x_near, x_far, anchor[0] + ripple) + 4
-        y0 = min(min(ys), anchor[1] - ripple) - 4
-        y1 = max(max(ys), anchor[1] + ripple) + 4
+        x0 = min(x_near, x_far) - 4
+        x1 = max(x_near, x_far) + 4
+        y0 = min(ys) - 4
+        y1 = max(ys) + 4
         self.roi = (max(0, int(x0)), max(0, int(y0)), min(w, int(x1) + 1), min(h, int(y1) + 1))
 
     def button_center(self, i):
         return (self.column_x, self.first_y + i * self.spacing)
 
-    #Rectangle of a button, which grows in as it appears
     def button_rect(self, button):
         cx, cy = self.button_center(button.index)
-        grow = max(0.0, button.appear.value)
-        return cx - self.half_w * grow, cy - self.half_h * grow, cx + self.half_w * grow, cy + self.half_h * grow
+        return cx - self.half_w, cy - self.half_h, cx + self.half_w, cy + self.half_h
 
     def rows_height(self, count):
         return count * self.row_h + (count - 1) * self.row_gap
@@ -220,15 +158,12 @@ class GestureMenu:
         b = a + self.direction * width
         return min(a, b), max(a, b)
 
-    #Rectangle of a row, slid slightly toward the buttons while it appears
     def row_rect(self, row):
-        slide = (1 - row.appear.value) * 30 * self.scale
-        x1, x2 = self.span(self.half_w + PANEL_GAP * self.scale - slide, self.row_w)
+        x1, x2 = self.span(self.half_w + PANEL_GAP * self.scale, self.row_w)
         return x1, row.y - self.row_h / 2, x2, row.y + self.row_h / 2
 
     def card_rect(self, card):
-        slide = (1 - card.appear.value) * 24 * self.scale
-        start = self.half_w + (PANEL_GAP + CARD_GAP) * self.scale + self.row_w - slide
+        start = self.half_w + (PANEL_GAP + CARD_GAP) * self.scale + self.row_w
         x1, x2 = self.span(start, self.card_w)
         return x1, card.y, x2, card.y + self.card_h
 
@@ -243,54 +178,36 @@ class GestureMenu:
         self.rows = []
         self.cards = []
         self.reset_hover(now)
-        self.ripple_start = now
 
-        #The ripple goes first, then each button pops in a little after the one above it
-        self.buttons = []
-        for i, item in enumerate(self.items):
-            button = Element("button", item, i)
-            button.appear.to(1.0, now, config.UNFURL_MS, config.MENU_LEAD_MS + i * config.STAGGER_MS)
-            self.buttons.append(button)
+        self.buttons = [Element("button", item, i) for i, item in enumerate(self.items)]
 
     def close(self, now):
         if self.state != "open":
             return
-        self.state = "closing"
+        self.state = "closed"
         self.reset_hover(now)
-
-        #Card and rows fold away first, then the buttons from the bottom up, all within CLOSE_MS
-        order = self.cards + self.rows[::-1] + self.buttons[::-1]
-        stagger = min(15, config.CLOSE_MS * 0.4 / max(1, len(order) - 1))
-        duration = config.CLOSE_MS - stagger * (len(order) - 1)
-        for i, element in enumerate(order):
-            element.appear.to(0.0, now, duration, i * stagger, ease_in)
+        self.parent = None
+        self.chosen = None
+        self.buttons, self.rows, self.cards = [], [], []
 
     def open_submenu(self, button, now):
-        switching = self.parent is not None
         self.close_submenu(now)
         self.parent = button.item
 
-        #Rows flow out from beside the button one after another, ending with Back
+        #Rows go beside the button, ending with Back
         entries = [(child, "row") for child in button.item["children"]]
-        entries.append(({"label": "Back", "icon": "back", "desc": "Close this list."}, "back"))
+        entries.append(({"label": "Back", "desc": "Close this list."}, "back"))
         top = self.rows_top(button.index, len(entries))
-        lead = config.COLLAPSE_MS if switching else 0
         for j, (child, kind) in enumerate(entries):
-            row = Element(kind, child, j, top + self.row_h / 2 + j * (self.row_h + self.row_gap))
-            row.appear.to(1.0, now, config.UNFURL_MS, lead + j * config.STAGGER_MS)
-            self.rows.append(row)
+            self.rows.append(Element(kind, child, j, top + self.row_h / 2 + j * (self.row_h + self.row_gap)))
 
-        card = Element("card", button.item, button.index, self.card_top(button.index))
-        card.appear.to(1.0, now, config.SLIDE_MS, lead + 2 * config.STAGGER_MS)
-        self.cards.append(card)
+        self.cards = [Element("card", button.item, button.index, self.card_top(button.index))]
 
     def close_submenu(self, now):
         self.parent = None
         self.chosen = None
-        for element in self.rows + self.cards:
-            if not element.removing:
-                element.removing = True
-                element.appear.to(0.0, now, config.COLLAPSE_MS, ease=ease_in)
+        self.rows = []
+        self.cards = []
 
     def activate(self, element, now):
         if element.kind == "back":
@@ -301,7 +218,6 @@ class GestureMenu:
         elif element.item.get("children"):
             self.open_submenu(element, now)
         else:
-            element.flash_until = now + 0.3
             self.chosen = element.item
             if self.on_select:
                 path = [self.parent["label"]] if self.parent else []
@@ -318,17 +234,6 @@ class GestureMenu:
     #Call every frame. pointer is the index fingertip in pixels, or None if the hand is lost
     def update(self, now, pointer):
         self.now = now
-        for element in self.elements():
-            element.appear.update(now)
-        done = lambda element: element.removing and element.appear.done(now)
-        self.rows = [row for row in self.rows if not done(row)]
-        self.cards = [card for card in self.cards if not done(card)]
-
-        if self.state == "closing":
-            if all(element.appear.done(now) for element in self.elements()):
-                self.state = "closed"
-                self.buttons, self.rows, self.cards = [], [], []
-            return
         if self.state != "open":
             return
 
@@ -360,8 +265,6 @@ class GestureMenu:
         best = None
         best_distance = None
         for element in self.buttons + self.rows:
-            if element.removing or element.appear.value < 0.95:
-                continue
             if element.kind == "button":
                 x1, y1, x2, y2 = self.button_rect(element)
             else:
@@ -399,48 +302,35 @@ class GestureMenu:
         edge = np.zeros((rh, rw), np.uint8)
         accent = np.zeros((rh, rw), np.uint8)
 
-        visible = max(button.alpha for button in self.buttons)
-        self.draw_ripples(edge, now, visible, x0, y0)
-
         for button in self.buttons:
-            alpha = button.alpha
-            if alpha <= 0:
-                continue
             bx1, by1, bx2, by2 = local(self.button_rect(button))
-            rounded_rect(glass, bx1, by1, bx2, by2, corner, int(255 * alpha))
-            rounded_outline(edge, bx1, by1, bx2, by2, corner, int(230 * alpha), line)
+            rounded_rect(glass, bx1, by1, bx2, by2, corner, 255)
+            rounded_outline(edge, bx1, by1, bx2, by2, corner, 230, line)
             if button is self.hover:
-                rounded_rect(accent, bx1, by1, bx2, by2, corner, int(240 * alpha))
+                rounded_rect(accent, bx1, by1, bx2, by2, corner, 240)
             elif button.item is self.parent:
                 #Stripe on the side facing the open list
                 sx = bx2 - stripe if self.direction == 1 else bx1
-                cv2.rectangle(accent, (sx, by1), (sx + stripe, by2), int(255 * alpha), -1)
+                cv2.rectangle(accent, (sx, by1), (sx + stripe, by2), 255, -1)
 
-        rows_alpha = max([row.alpha for row in self.rows if not row.removing] or [0])
-        if self.parent is not None and rows_alpha > 0:
-            self.draw_notch(glass, edge, rows_alpha, x0, y0)
+        if self.parent is not None and self.rows:
+            self.draw_notch(glass, edge, x0, y0)
 
         for row in self.rows:
-            alpha = row.alpha
-            if alpha <= 0:
-                continue
             rx1, ry1, rx2, ry2 = local(self.row_rect(row))
-            rounded_rect(glass, rx1, ry1, rx2, ry2, corner, int(255 * alpha))
-            rounded_outline(edge, rx1, ry1, rx2, ry2, corner, int(230 * alpha), line)
-            if row is self.hover or now < row.flash_until:
-                rounded_rect(accent, rx1, ry1, rx2, ry2, corner, int(255 * alpha if now < row.flash_until else 240 * alpha))
+            rounded_rect(glass, rx1, ry1, rx2, ry2, corner, 255)
+            rounded_outline(edge, rx1, ry1, rx2, ry2, corner, 230, line)
+            if row is self.hover:
+                rounded_rect(accent, rx1, ry1, rx2, ry2, corner, 240)
             elif row.item is self.chosen:
-                cv2.rectangle(accent, (rx1, ry1), (rx1 + stripe, ry2), int(255 * alpha), -1)
+                cv2.rectangle(accent, (rx1, ry1), (rx1 + stripe, ry2), 255, -1)
 
         for card in self.cards:
-            alpha = card.alpha
-            if alpha <= 0:
-                continue
             cx1, cy1, cx2, cy2 = local(self.card_rect(card))
-            rounded_rect(glass, cx1, cy1, cx2, cy2, corner, int(255 * alpha))
-            rounded_outline(edge, cx1, cy1, cx2, cy2, corner, int(230 * alpha), line)
+            rounded_rect(glass, cx1, cy1, cx2, cy2, corner, 255)
+            rounded_outline(edge, cx1, cy1, cx2, cy2, corner, 230, line)
             #Orange strip along the top of the card
-            cv2.rectangle(accent, (cx1, cy1), (cx2, cy1 + stripe), int(255 * alpha), -1)
+            cv2.rectangle(accent, (cx1, cy1), (cx2, cy1 + stripe), 255, -1)
 
         #Blur the camera behind the panels. Shrinking first makes the blur much cheaper
         small = cv2.resize(roi, (max(1, rw // 4), max(1, rh // 4)), interpolation=cv2.INTER_LINEAR)
@@ -456,7 +346,7 @@ class GestureMenu:
         for button in self.buttons:
             self.draw_button_details(frame, button)
         for row in self.rows:
-            self.draw_row_details(frame, row, now)
+            self.draw_row_details(frame, row)
         for card in self.cards:
             self.draw_card_details(frame, card)
 
@@ -465,8 +355,8 @@ class GestureMenu:
             cv2.circle(frame, (px, py), max(3, int(6 * s)), HOVER, max(1, int(2 * s)), cv2.LINE_AA)
 
     #Small triangle on the submenu pointing back at the button it belongs to
-    def draw_notch(self, glass, edge, alpha, x0, y0):
-        rows = [row for row in self.rows if not row.removing]
+    def draw_notch(self, glass, edge, x0, y0):
+        rows = self.rows
         index = self.items.index(self.parent)
         top = rows[0].y - self.row_h / 2 + self.row_h * 0.3
         bottom = rows[-1].y + self.row_h / 2 - self.row_h * 0.3
@@ -475,50 +365,29 @@ class GestureMenu:
         tip = self.column_x + self.direction * (self.half_w + 8 * self.scale)
         half = 9 * self.scale
         points = np.array([[base - x0, y - half - y0], [tip - x0, y - y0], [base - x0, y + half - y0]], np.int32)
-        cv2.fillPoly(glass, [points], int(255 * alpha), cv2.LINE_AA)
-        cv2.polylines(edge, [points], False, int(230 * alpha), max(1, int(round(1.2 * self.scale))), cv2.LINE_AA)
+        cv2.fillPoly(glass, [points], 255, cv2.LINE_AA)
+        cv2.polylines(edge, [points], False, 230, max(1, int(round(1.2 * self.scale))), cv2.LINE_AA)
 
     def draw_button_details(self, frame, button):
-        if button.appear.value < 0.5:
-            return
         s = self.scale
         x1, y1, x2, y2 = self.button_rect(button)
         cy = (y1 + y2) / 2
         hovered = button is self.hover
-        if hovered:
-            icon_color = BASE
-        elif button.item is self.parent:
-            icon_color = HOVER
-        else:
-            icon_color = TEXT
         thickness = max(1, int(round(1.6 * s)))
 
-        #Icon and label sit inside the button
-        icon_x = x1 + 26 * s
-        draw_icon(frame, button.item.get("icon"), int(icon_x), int(cy), 11 * s, icon_color, thickness)
-        put_text(frame, button.item["label"], (x1 + 50 * s, cy), 0.56 * s, BASE if hovered else TEXT, thickness, "left")
+        #The label sits inside the button
+        put_text(frame, button.item["label"], (x1 + 18 * s, cy), 0.56 * s, BASE if hovered else TEXT, thickness, "left")
 
         if hovered and not self.dwell_done:
             self.draw_progress(frame, (x1, y1, x2, y2))
 
-    def draw_row_details(self, frame, row, now):
-        if row.appear.value < 0.5:
-            return
+    def draw_row_details(self, frame, row):
         s = self.scale
         x1, y1, x2, y2 = self.row_rect(row)
         cy = (y1 + y2) / 2
-        lit = row is self.hover or now < row.flash_until
+        lit = row is self.hover
         thickness = max(1, int(round(1.5 * s)))
-
-        if lit:
-            icon_color = BASE
-        elif row.item is self.chosen:
-            icon_color = HOVER
-        else:
-            icon_color = TEXT
-        icon_x = x1 + 26 * s
-        draw_icon(frame, row.item.get("icon"), int(icon_x), int(cy), 10 * s, icon_color, thickness)
-        put_text(frame, row.item["label"], (x1 + 48 * s, cy), 0.56 * s, BASE if lit else TEXT, thickness, "left")
+        put_text(frame, row.item["label"], (x1 + 18 * s, cy), 0.56 * s, BASE if lit else TEXT, thickness, "left")
 
         status = row.item.get("status")
         if callable(status):
@@ -531,8 +400,6 @@ class GestureMenu:
 
     #The card describes what you're pointing at, or the last thing you chose, or the open button
     def draw_card_details(self, frame, card):
-        if card.appear.value < 0.5 or card.removing:
-            return
         s = self.scale
         item = card.item
         if self.hover is not None and self.hover.kind in ("row", "back"):
@@ -544,8 +411,7 @@ class GestureMenu:
         pad = 16 * s
         top = y1 + STRIPE * s
         thickness = max(1, int(round(1.6 * s)))
-        draw_icon(frame, item.get("icon"), int(x1 + pad + 14 * s), int(top + pad + 14 * s), 14 * s, HOVER, thickness)
-        put_text(frame, item["label"], (x1 + pad + 38 * s, top + pad + 14 * s), 0.7 * s, TEXT, thickness, "left")
+        put_text(frame, item["label"], (x1 + pad, top + pad + 14 * s), 0.7 * s, TEXT, thickness, "left")
         divider_y = int(top + pad + 38 * s)
         cv2.line(frame, (int(x1 + pad), divider_y), (int(x2 - pad), divider_y), EDGE, 1, cv2.LINE_AA)
 
@@ -582,35 +448,6 @@ class GestureMenu:
             self.solid_cache = {k: v for k, v in self.solid_cache.items() if k[1:] == (h, w)}
             self.solid_cache[key] = np.full((h, w, 3), color, np.uint8)
         return self.solid_cache[key]
-
-    #Faint rectangles drifting slowly outward behind the menu, plus the one that spreads from the fingertips on open
-    def draw_ripples(self, mask, now, visible, x0, y0):
-        s = self.scale
-        thickness = max(1, int(s))
-        mid_x = self.column_x - x0
-        mid_y = self.first_y + self.spacing * (len(self.items) - 1) / 2 - y0
-        spacing = 44 * s
-        inner = self.spacing * 2
-        span = spacing * 6
-        drift = (now * 14 * s) % spacing
-        for k in range(7):
-            size = inner + k * spacing + drift
-            #Fade the lines in and out at the ends so they don't pop
-            fade = math.sin(math.pi * min(1.0, (size - inner) / span))
-            value = int(255 * RIPPLE_STRENGTH * visible * max(0.0, fade))
-            if value > 0:
-                cv2.rectangle(mask, (int(mid_x - size * 1.3), int(mid_y - size)),
-                              (int(mid_x + size * 1.3), int(mid_y + size)), value, thickness, cv2.LINE_AA)
-
-        age = (now - self.ripple_start) * 1000
-        if self.state == "open" and age < config.RIPPLE_MS:
-            ax, ay = self.anchor[0] - x0, self.anchor[1] - y0
-            for ring in range(2):
-                p = (age - ring * 80) / (config.RIPPLE_MS - 80)
-                if 0 < p < 1:
-                    size = ease_out(p) * OPEN_RIPPLE_SIZE * s
-                    cv2.rectangle(mask, (int(ax - size), int(ay - size)), (int(ax + size), int(ay + size)),
-                                  int(230 * (1 - p)), max(1, int(2 * s)), cv2.LINE_AA)
 
 
 #How far to move a span so it's fully inside 0..size
@@ -676,101 +513,3 @@ def put_text(frame, text, point, size, color, thickness, align):
     y = point[1] + text_h / 2
     cv2.putText(frame, text, (int(x), int(y)), font, size, color, thickness, cv2.LINE_AA)
 
-
-#Line icons drawn from simple shapes. Coordinates are -1 to 1 around the icon's center
-def draw_icon(img, name, cx, cy, size, color, thickness):
-    def p(x, y):
-        return (int(cx + x * size), int(cy + y * size))
-
-    def lines(*points, closed=False):
-        pts = np.array([p(x, y) for x, y in points], np.int32)
-        cv2.polylines(img, [pts], closed, color, thickness, cv2.LINE_AA)
-
-    def circle(x, y, r):
-        cv2.circle(img, p(x, y), max(1, int(r * size)), color, thickness, cv2.LINE_AA)
-
-    def arc(x, y, rx, ry, start, end):
-        cv2.ellipse(img, p(x, y), (max(1, int(rx * size)), max(1, int(ry * size))), 0, start, end,
-                    color, thickness, cv2.LINE_AA)
-
-    if name == "profile":
-        circle(0, -0.35, 0.35)
-        arc(0, 0.85, 0.75, 0.6, 180, 360)
-    elif name == "messages":
-        lines((-0.9, -0.7), (0.9, -0.7), (0.9, 0.4), (-0.15, 0.4), (-0.55, 0.85), (-0.5, 0.4), (-0.9, 0.4), closed=True)
-        lines((-0.5, -0.25), (0.5, -0.25))
-        lines((-0.5, 0.05), (0.2, 0.05))
-    elif name == "map":
-        lines((-0.9, -0.6), (-0.3, -0.85), (0.3, -0.6), (0.9, -0.85), (0.9, 0.6), (0.3, 0.85),
-              (-0.3, 0.6), (-0.9, 0.85), closed=True)
-        lines((-0.3, -0.85), (-0.3, 0.6))
-        lines((0.3, -0.6), (0.3, 0.85))
-    elif name == "library":
-        lines((-0.85, -0.7), (-0.45, -0.7), (-0.45, 0.85), (-0.85, 0.85), closed=True)
-        lines((-0.3, -0.9), (0.1, -0.9), (0.1, 0.85), (-0.3, 0.85), closed=True)
-        lines((0.3, -0.6), (0.62, -0.72), (0.95, 0.7), (0.62, 0.82), closed=True)
-    elif name == "settings":
-        for y, knob in ((-0.6, 0.35), (0, -0.4), (0.6, 0.1)):
-            lines((-0.9, y), (0.9, y))
-            circle(knob, y, 0.2)
-    elif name == "overview":
-        arc(0, 0, 0.95, 0.55, 0, 360)
-        circle(0, 0, 0.25)
-    elif name == "stats":
-        lines((-0.9, 0.85), (0.9, 0.85))
-        lines((-0.55, 0.85), (-0.55, 0.1))
-        lines((0, 0.85), (0, -0.75))
-        lines((0.55, 0.85), (0.55, -0.25))
-    elif name == "achievements":
-        circle(0, 0.3, 0.5)
-        lines((-0.45, -0.9), (-0.15, -0.15))
-        lines((0.45, -0.9), (0.15, -0.15))
-    elif name == "inbox":
-        lines((-0.9, 0.05), (-0.45, -0.75), (0.45, -0.75), (0.9, 0.05), (0.9, 0.75), (-0.9, 0.75), closed=True)
-        lines((-0.9, 0.05), (-0.35, 0.05), (-0.2, 0.3), (0.2, 0.3), (0.35, 0.05), (0.9, 0.05))
-    elif name == "friends":
-        circle(-0.4, -0.35, 0.28)
-        arc(-0.4, 0.75, 0.55, 0.55, 180, 360)
-        circle(0.45, -0.45, 0.24)
-        arc(0.45, 0.55, 0.45, 0.5, 200, 360)
-    elif name == "requests":
-        circle(-0.25, -0.35, 0.32)
-        arc(-0.25, 0.8, 0.62, 0.6, 180, 360)
-        lines((0.55, -0.5), (0.55, 0.1))
-        lines((0.25, -0.2), (0.85, -0.2))
-    elif name == "nearby":
-        circle(0, 0, 0.18)
-        circle(0, 0, 0.55)
-        arc(0, 0, 0.92, 0.92, 200, 340)
-    elif name == "saved":
-        lines((-0.55, -0.9), (0.55, -0.9), (0.55, 0.9), (0, 0.45), (-0.55, 0.9), closed=True)
-    elif name == "items":
-        lines((0, -0.9), (0.8, -0.45), (0.8, 0.45), (0, 0.9), (-0.8, 0.45), (-0.8, -0.45), closed=True)
-        lines((-0.8, -0.45), (0, 0), (0.8, -0.45))
-        lines((0, 0), (0, 0.9))
-    elif name == "files":
-        lines((-0.6, -0.9), (0.25, -0.9), (0.65, -0.5), (0.65, 0.9), (-0.6, 0.9), closed=True)
-        lines((0.25, -0.9), (0.25, -0.5), (0.65, -0.5))
-        lines((-0.3, 0.1), (0.35, 0.1))
-        lines((-0.3, 0.45), (0.35, 0.45))
-    elif name == "display":
-        lines((-0.9, -0.7), (0.9, -0.7), (0.9, 0.4), (-0.9, 0.4), closed=True)
-        lines((0, 0.4), (0, 0.8))
-        lines((-0.4, 0.85), (0.4, 0.85))
-    elif name == "sound":
-        lines((-0.9, -0.3), (-0.5, -0.3), (0, -0.75), (0, 0.75), (-0.5, 0.3), (-0.9, 0.3), closed=True)
-        arc(0.15, 0, 0.35, 0.4, -50, 50)
-        arc(0.15, 0, 0.7, 0.75, -50, 50)
-    elif name == "privacy":
-        lines((-0.7, -0.1), (0.7, -0.1), (0.7, 0.9), (-0.7, 0.9), closed=True)
-        arc(0, -0.1, 0.45, 0.6, 180, 360)
-        circle(0, 0.4, 0.12)
-    elif name == "sign_out":
-        lines((0.1, -0.85), (-0.8, -0.85), (-0.8, 0.85), (0.1, 0.85))
-        lines((-0.3, 0), (0.9, 0))
-        lines((0.55, -0.35), (0.9, 0), (0.55, 0.35))
-    elif name == "back":
-        lines((0.9, 0), (-0.8, 0))
-        lines((-0.35, -0.5), (-0.85, 0), (-0.35, 0.5))
-    else:
-        circle(0, 0, 0.3)

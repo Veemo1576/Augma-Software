@@ -225,29 +225,29 @@ def build_menu_items(stats):
         return f"online {minutes}m"
 
     return [
-        {"label": "Profile", "icon": "profile", "status": session_time, "desc": "Your account at a glance.", "children": [
-            {"label": "Overview", "icon": "overview", "desc": "A summary of your profile and recent activity."},
-            {"label": "Stats", "icon": "stats", "desc": "Numbers from this session."},
-            {"label": "Achievements", "icon": "achievements", "desc": "Milestones you've unlocked."},
+        {"label": "Profile", "status": session_time, "desc": "Your account at a glance.", "children": [
+            {"label": "Overview", "desc": "A summary of your profile and recent activity."},
+            {"label": "Stats", "desc": "Numbers from this session."},
+            {"label": "Achievements", "desc": "Milestones you've unlocked."},
         ]},
-        {"label": "Messages", "icon": "messages", "status": "inbox empty", "desc": "Conversations and contacts.", "children": [
-            {"label": "Inbox", "icon": "inbox", "desc": "Messages sent to you."},
-            {"label": "Friends", "icon": "friends", "desc": "People you've added."},
-            {"label": "Requests", "icon": "requests", "desc": "Contact requests waiting for an answer."},
+        {"label": "Messages", "status": "inbox empty", "desc": "Conversations and contacts.", "children": [
+            {"label": "Inbox", "desc": "Messages sent to you."},
+            {"label": "Friends", "desc": "People you've added."},
+            {"label": "Requests", "desc": "Contact requests waiting for an answer."},
         ]},
-        {"label": "Map", "icon": "map", "status": "no location", "desc": "Places around you.", "children": [
-            {"label": "Nearby", "icon": "nearby", "desc": "Points of interest close by."},
-            {"label": "Saved places", "icon": "saved", "desc": "Locations you've bookmarked."},
+        {"label": "Map", "status": "no location", "desc": "Places around you.", "children": [
+            {"label": "Nearby", "desc": "Points of interest close by."},
+            {"label": "Saved places", "desc": "Locations you've bookmarked."},
         ]},
-        {"label": "Library", "icon": "library", "status": "2 sections", "desc": "Things you've stored.", "children": [
-            {"label": "Items", "icon": "items", "desc": "Things you've collected."},
-            {"label": "Files", "icon": "files", "desc": "Documents and media."},
+        {"label": "Library", "status": "2 sections", "desc": "Things you've stored.", "children": [
+            {"label": "Items", "desc": "Things you've collected."},
+            {"label": "Files", "desc": "Documents and media."},
         ]},
-        {"label": "Settings", "icon": "settings", "status": lambda: f"{stats['fps']:.0f} fps", "desc": "Adjust how Augma works.", "children": [
-            {"label": "Display", "icon": "display", "desc": "Brightness, size and layout."},
-            {"label": "Sound", "icon": "sound", "desc": "Volume and audio cues."},
-            {"label": "Privacy", "icon": "privacy", "desc": "Camera and data permissions."},
-            {"label": "Sign out", "icon": "sign_out", "desc": "Leave this account on this device."},
+        {"label": "Settings", "status": lambda: f"{stats['fps']:.0f} fps", "desc": "Adjust how Augma works.", "children": [
+            {"label": "Display", "desc": "Brightness, size and layout."},
+            {"label": "Sound", "desc": "Volume and audio cues."},
+            {"label": "Privacy", "desc": "Camera and data permissions."},
+            {"label": "Sign out", "desc": "Leave this account on this device."},
         ]},
     ]
 
