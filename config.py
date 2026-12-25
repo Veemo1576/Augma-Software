@@ -19,5 +19,14 @@ POSE_RELEASE_MS = 100
 #How long to point at a menu item to select it
 DWELL_MS = 600
 
+#Fonts for the menu text. If they can't be found, OpenCV's built-in font is used instead
+FONT_REGULAR = "/Users/joshua/Library/Fonts/SAOUITT-Regular.ttf"
+FONT_BOLD = "/Users/joshua/Library/Fonts/SAOUITT-Bold.ttf"
+
+#Play sound effects when using the menu
+SOUND_EFFECTS = True
+#How loud the sound effects are (0-1)
+SOUND_VOLUME = 0.6
+
 #Screen refresh rate the menu aims for (hand tracking runs separately at camera speed)
 TARGET_FPS = 60

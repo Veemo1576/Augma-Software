@@ -1,6 +1,7 @@
 import math
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 import config
 
 #Colors are BGR because that's the order OpenCV draws in
@@ -37,23 +38,32 @@ STICKY_MARGIN = 14
 #reach (HIT_MARGIN) so releasing the pose doesn't start selecting a button
 FINGER_GAP = 60
 SCREEN_MARGIN = 12
+#Opening effect: each button or row slides down out from behind the one above it
+SLIDE_MS = 180
+#Delay between one box starting to slide and the next one starting
+STAGGER_MS = 60
+#Font pixel height for each unit of text size, so sizes look about like OpenCV's font did
+FONT_PX = 34
 
 
 #One thing on screen: a button, a submenu row or the detail card
 class Element:
-    def __init__(self, kind, item, index, y=0.0):
+    def __init__(self, kind, item, index, y=0.0, born=0.0):
         self.kind = kind  #"button", "row", "back" or "card"
         self.item = item
         self.index = index
         self.y = y  #center height for rows, top for the card
+        self.born = born  #when it starts sliding into place
 
 
 #A column of square buttons with a submenu list and a detail card beside it, controlled with hand tracking.
-#items is a list of {"label", "status" (text or function), "desc", "children" (more items)}
+#items is a list of {"label", "status" (text or function), "desc", "children" (more items)}.
+#play_sound is called with "open", "close", "hover", "select" or "back" so the menu can make sounds
 class GestureMenu:
-    def __init__(self, items, on_select=None):
+    def __init__(self, items, on_select=None, play_sound=None):
         self.items = items
         self.on_select = on_select
+        self.play_sound = play_sound
         self.state = "closed"  #"closed" or "open"
         self.buttons = []
         self.rows = []
@@ -137,6 +147,7 @@ class GestureMenu:
 
     def button_rect(self, button):
         cx, cy = self.button_center(button.index)
+        cy -= self.slide_offset(self.buttons, button.index, self.spacing)
         return cx - self.half_w, cy - self.half_h, cx + self.half_w, cy + self.half_h
 
     def rows_height(self, count):
@@ -160,7 +171,27 @@ class GestureMenu:
 
     def row_rect(self, row):
         x1, x2 = self.span(self.half_w + PANEL_GAP * self.scale, self.row_w)
-        return x1, row.y - self.row_h / 2, x2, row.y + self.row_h / 2
+        y = row.y - self.slide_offset(self.rows, row.index, self.row_h + self.row_gap)
+        return x1, y - self.row_h / 2, x2, y + self.row_h / 2
+
+    #---------- Opening effect ----------
+
+    def slide_progress(self, element):
+        return min(1.0, max(0.0, (self.now - element.born) * 1000 / SLIDE_MS))
+
+    #How far above its resting place a box is. Each box hangs off the one above it,
+    #so it's pulled up by every box above it that hasn't finished sliding
+    def slide_offset(self, elements, index, step):
+        return step * sum(1 - ease_out(self.slide_progress(e)) for e in elements[1:index + 1])
+
+    #Whether a box has slid fully out from behind the one above it
+    def revealed(self, elements, index, step, height):
+        return index == 0 or step * ease_out(self.slide_progress(elements[index])) >= height
+
+    def element_revealed(self, element):
+        if element.kind == "button":
+            return self.revealed(self.buttons, element.index, self.spacing, 2 * self.half_h)
+        return self.revealed(self.rows, element.index, self.row_h + self.row_gap, self.row_h)
 
     def card_rect(self, card):
         start = self.half_w + (PANEL_GAP + CARD_GAP) * self.scale + self.row_w
@@ -169,8 +200,14 @@ class GestureMenu:
 
     #---------- Opening, closing and submenus ----------
 
+    def sound(self, event):
+        if self.play_sound:
+            self.play_sound(event)
+
     def open(self, anchor, frame_size, now):
+        self.sound("open")
         self.anchor = anchor
+        self.now = now
         self.setup_layout(anchor, frame_size)
         self.state = "open"
         self.parent = None
@@ -179,11 +216,14 @@ class GestureMenu:
         self.cards = []
         self.reset_hover(now)
 
-        self.buttons = [Element("button", item, i) for i, item in enumerate(self.items)]
+        #The top button shows right away and the rest slide down one after another
+        self.buttons = [Element("button", item, i, born=now + max(0, i - 1) * STAGGER_MS / 1000)
+                        for i, item in enumerate(self.items)]
 
     def close(self, now):
         if self.state != "open":
             return
+        self.sound("close")
         self.state = "closed"
         self.reset_hover(now)
         self.parent = None
@@ -199,7 +239,8 @@ class GestureMenu:
         entries.append(({"label": "Back", "desc": "Close this list."}, "back"))
         top = self.rows_top(button.index, len(entries))
         for j, (child, kind) in enumerate(entries):
-            self.rows.append(Element(kind, child, j, top + self.row_h / 2 + j * (self.row_h + self.row_gap)))
+            y = top + self.row_h / 2 + j * (self.row_h + self.row_gap)
+            self.rows.append(Element(kind, child, j, y, born=now + max(0, j - 1) * STAGGER_MS / 1000))
 
         self.cards = [Element("card", button.item, button.index, self.card_top(button.index))]
 
@@ -211,13 +252,17 @@ class GestureMenu:
 
     def activate(self, element, now):
         if element.kind == "back":
+            self.sound("back")
             self.close_submenu(now)
         elif element.kind == "button" and element.item is self.parent:
             #Choosing the open button again folds its list away
+            self.sound("back")
             self.close_submenu(now)
         elif element.item.get("children"):
+            self.sound("select")
             self.open_submenu(element, now)
         else:
+            self.sound("select")
             self.chosen = element.item
             if self.on_select:
                 path = [self.parent["label"]] if self.parent else []
@@ -251,6 +296,8 @@ class GestureMenu:
 
         target = self.hit_test(self.pointer)
         if target is not self.hover:
+            if target is not None:
+                self.sound("hover")
             self.hover = target
             self.hover_since = now
             self.dwell_done = False
@@ -265,6 +312,9 @@ class GestureMenu:
         best = None
         best_distance = None
         for element in self.buttons + self.rows:
+            #Boxes still hidden behind the one above can't be pointed at
+            if not self.element_revealed(element):
+                continue
             if element.kind == "button":
                 x1, y1, x2, y2 = self.button_rect(element)
             else:
@@ -302,7 +352,8 @@ class GestureMenu:
         edge = np.zeros((rh, rw), np.uint8)
         accent = np.zeros((rh, rw), np.uint8)
 
-        for button in self.buttons:
+        #Drawn bottom to top so each box covers the one sliding out from under it
+        for button in reversed(self.buttons):
             bx1, by1, bx2, by2 = local(self.button_rect(button))
             rounded_rect(glass, bx1, by1, bx2, by2, corner, 255)
             rounded_outline(edge, bx1, by1, bx2, by2, corner, 230, line)
@@ -316,7 +367,7 @@ class GestureMenu:
         if self.parent is not None and self.rows:
             self.draw_notch(glass, edge, x0, y0)
 
-        for row in self.rows:
+        for row in reversed(self.rows):
             rx1, ry1, rx2, ry2 = local(self.row_rect(row))
             rounded_rect(glass, rx1, ry1, rx2, ry2, corner, 255)
             rounded_outline(edge, rx1, ry1, rx2, ry2, corner, 230, line)
@@ -343,10 +394,13 @@ class GestureMenu:
         out = blend(self.solid(HOVER, rh, rw), out, accent)
         roi[:] = out
 
+        #Labels wait until their box is out from behind the one above
         for button in self.buttons:
-            self.draw_button_details(frame, button)
+            if self.element_revealed(button):
+                self.draw_button_details(frame, button)
         for row in self.rows:
-            self.draw_row_details(frame, row)
+            if self.element_revealed(row):
+                self.draw_row_details(frame, row)
         for card in self.cards:
             self.draw_card_details(frame, card)
 
@@ -459,6 +513,11 @@ def fit_shift(low, high, size, margin):
     return 0
 
 
+#Starts fast and settles gently into place (0-1 in, 0-1 out)
+def ease_out(t):
+    return 1 - (1 - t) ** 3
+
+
 #Mix top over bottom, using mask (0-255) for how much of top shows at each pixel
 def blend(top, bottom, mask):
     if not mask.any():
@@ -495,7 +554,7 @@ def wrap_text(text, size, width):
     current = ""
     for word in text.split():
         attempt = f"{current} {word}".strip()
-        if cv2.getTextSize(attempt, cv2.FONT_HERSHEY_SIMPLEX, size, 1)[0][0] <= width or not current:
+        if text_width(attempt, size, 1) <= width or not current:
             current = attempt
         else:
             lines.append(current)
@@ -505,11 +564,68 @@ def wrap_text(text, size, width):
     return lines
 
 
+fonts = {}
+text_masks = {}
+
+
+#The menu font at a text size, or None if the font files can't be loaded.
+#Thick text uses the bold font
+def get_font(size, thickness):
+    key = (max(6, round(size * FONT_PX)), thickness >= 2)
+    if key not in fonts:
+        try:
+            fonts[key] = ImageFont.truetype(config.FONT_BOLD if key[1] else config.FONT_REGULAR, key[0])
+        except OSError:
+            fonts[key] = None
+    return fonts[key]
+
+
+def text_width(text, size, thickness):
+    font = get_font(size, thickness)
+    if font is None:
+        return cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, size, thickness)[0][0]
+    return font.getlength(text)
+
+
+#Coverage mask (0-1) of some text, and where its top left sits relative to the start of its baseline.
+#Kept so the same text isn't drawn again every frame
+def text_mask(text, font):
+    key = (text, id(font))
+    if key not in text_masks:
+        if len(text_masks) > 512:
+            text_masks.clear()
+        left, top, right, bottom = font.getbbox(text, anchor="ls")
+        image = Image.new("L", (max(1, right - left), max(1, bottom - top)), 0)
+        ImageDraw.Draw(image).text((-left, -top), text, font=font, fill=255, anchor="ls")
+        text_masks[key] = (np.asarray(image, np.float32)[..., None] / 255, left, top)
+    return text_masks[key]
+
+
 #Draw text with its middle on the given point's height, lined up to the left or right of it
 def put_text(frame, text, point, size, color, thickness, align):
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    (text_w, text_h), _ = cv2.getTextSize(text, font, size, thickness)
-    x = point[0] if align == "left" else point[0] - text_w
-    y = point[1] + text_h / 2
-    cv2.putText(frame, text, (int(x), int(y)), font, size, color, thickness, cv2.LINE_AA)
+    font = get_font(size, thickness)
+    if font is None:
+        hershey = cv2.FONT_HERSHEY_SIMPLEX
+        (text_w, text_h), _ = cv2.getTextSize(text, hershey, size, thickness)
+        x = point[0] if align == "left" else point[0] - text_w
+        y = point[1] + text_h / 2
+        cv2.putText(frame, text, (int(x), int(y)), hershey, size, color, thickness, cv2.LINE_AA)
+        return
+
+    #Center on the height of a capital letter so every line sits the same way
+    cap_top = font.getbbox("H", anchor="ls")[1]
+    x = point[0] if align == "left" else point[0] - font.getlength(text)
+    baseline = point[1] - cap_top / 2
+    mask, left, top = text_mask(text, font)
+    x1, y1 = int(round(x)) + left, int(round(baseline)) + top
+    x2, y2 = x1 + mask.shape[1], y1 + mask.shape[0]
+
+    #Clip to the frame
+    fx1, fy1 = max(0, x1), max(0, y1)
+    fx2, fy2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
+    if fx1 >= fx2 or fy1 >= fy2:
+        return
+    alpha = mask[fy1 - y1:fy2 - y1, fx1 - x1:fx2 - x1]
+    region = frame[fy1:fy2, fx1:fx2]
+    region[:] = (region * (1 - alpha) + np.array(color, np.float32) * alpha).astype(np.uint8)
 

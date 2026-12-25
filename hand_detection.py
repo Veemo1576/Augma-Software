@@ -7,6 +7,7 @@ import threading
 import time
 import config
 from MenuUI import GestureMenu
+from sound import SoundPlayer
 
 #Look for the model next to this file so the script works from any folder
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hand_landmarker.task')
@@ -255,8 +256,10 @@ def build_menu_items(stats):
 def main():
     tracker = HandTracker()
     stats = {"start": time.monotonic(), "fps": 0.0}
+    sounds = SoundPlayer()
     menu = GestureMenu(build_menu_items(stats),
-                       on_select=lambda path: print("Selected:", " > ".join(path)))
+                       on_select=lambda path: print("Selected:", " > ".join(path)),
+                       play_sound=sounds.play)
     trigger = PoseTrigger(config.POSE_HOLD_MS, config.POSE_RELEASE_MS)
 
     hands = []
@@ -323,6 +326,7 @@ def main():
             break
 
     tracker.close()
+    sounds.close()
     cv2.destroyAllWindows()
 
 
